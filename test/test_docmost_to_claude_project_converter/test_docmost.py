@@ -145,7 +145,7 @@ class TestExtractDocmostPageId:
 
         def handler(request: httpx.Request) -> httpx.Response:
             export_requests.append({"path": request.url.path, **json.loads(request.content)})
-            return httpx.Response(200, content="﻿Name\nAlice\n".encode())
+            return httpx.Response(200, content="\ufeffName\nAlice\n".encode())
 
         docmost_client = build_docmost_client(handler, api_key="key")
 
