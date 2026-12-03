@@ -27,10 +27,10 @@ class DocmostClient(ABC):
     def get_page_id(self, page_id_or_slug_id: str) -> str: ...
 
     @abstractmethod
-    def export_page(self, page_id: str, export_format: ExportFormat) -> bytes: ...
+    def is_base(self, page_id: str) -> bool: ...
 
     @abstractmethod
-    def is_base(self, page_id: str) -> bool: ...
+    def export_page(self, page_id: str, export_format: ExportFormat) -> bytes: ...
 
     @abstractmethod
     def export_base(self, page_id: str) -> str: ...
@@ -57,6 +57,9 @@ class HttpxDocmostClient(DocmostClient):
     def get_page_id(self, page_id_or_slug_id: str) -> str:
         return self._post("/api/pages/info", {"pageId": page_id_or_slug_id}).json()["data"]["id"]
 
+    def is_base(self, page_id: str) -> bool:
+        return self._post("/api/pages/info", {"pageId": page_id}).json()["data"].get("isBase", False)
+
     def export_page(self, page_id: str, export_format: ExportFormat) -> bytes:
         logger.info("Exporting page '{page_id}' as '{export_format}'", page_id=page_id, export_format=export_format)
 
@@ -68,9 +71,6 @@ class HttpxDocmostClient(DocmostClient):
         }
 
         return self._post("/api/pages/export", export_request).content
-
-    def is_base(self, page_id: str) -> bool:
-        return self._post("/api/pages/info", {"pageId": page_id}).json()["data"].get("isBase", False)
 
     def export_base(self, page_id: str) -> str:
         logger.info("Exporting base '{page_id}' as 'csv'", page_id=page_id)
