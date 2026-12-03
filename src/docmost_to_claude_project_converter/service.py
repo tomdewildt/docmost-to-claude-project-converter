@@ -67,7 +67,7 @@ class ConversionService:
 
     def pull(self, page_id: str) -> None:
         root_page_id = self._docmost_client.get_page_id(page_id)
-        markdown_by_page_path, html_export_content_by_file_path = self._get_pages(root_page_id)
+        markdown_by_page_path, html_export_content_by_file_path = self._get_page_content(root_page_id)
 
         file_name_by_page_path = self._build_knowledge_file_names(markdown_by_page_path)
         self._ensure_knowledge_file_names_are_unique(list(file_name_by_page_path.values()))
@@ -100,7 +100,7 @@ class ConversionService:
         self.push(project_id)
         self._remove_claude_knowledge_files_not_in_local_directory(project_id)
 
-    def _get_pages(self, root_page_id: str) -> tuple[dict[str, str], dict[str, bytes]]:
+    def _get_page_content(self, root_page_id: str) -> tuple[dict[str, str], dict[str, bytes]]:
         markdown_export = self._docmost_client.export_page(root_page_id, "markdown")
         exported_markdown_by_page_path = self._unzip_markdown_export(markdown_export)
         page_id_by_page_path = self._unzip_page_ids(markdown_export)
