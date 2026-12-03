@@ -7,6 +7,7 @@ from docmost_to_claude_project_converter.claude import _CLAUDE_MAX_FILE_SIZE_BYT
 from docmost_to_claude_project_converter.exceptions import (
     KnowledgeFileNameCollisionError,
     KnowledgeFileTooLargeError,
+    SessionKeyFileError,
     UnsafeExportEntryError,
     UnsafeKnowledgeFileNameError,
     UnsafeOutputFileError,
@@ -26,7 +27,49 @@ class TestConversionService:
         service.login()
 
         # Assert
-        assert fake_claude_client.calls == [("login",)]
+        assert fake_claude_client.calls == [("login_with_sign_in",)]
+
+    @pytest.mark.parametrize(
+        "content", ["secret", "  secret\n", "sessionKey=secret\n"], ids=["bare", "padded", "cookie"]
+    )
+    def test_login_with_a_session_key_file_signs_in_with_its_key(
+        self,
+        service: ConversionService,
+        fake_claude_client: FakeClaudeClient,
+        tmp_path: Path,
+        content: str,
+    ) -> None:
+        # Arrange
+        session_key_file_path = tmp_path / "session-key.txt"
+        session_key_file_path.write_text(content)
+
+        # Act
+        service.login(session_key_file_path)
+
+        # Assert
+        assert fake_claude_client.calls == [("login_with_session_key", "secret")]
+
+    @pytest.mark.parametrize(
+        "content", [None, "", "  \n", "sessionKey="], ids=["missing", "empty", "blank", "no-value"]
+    )
+    def test_login_with_an_unusable_session_key_file_raises_before_signing_in(
+        self,
+        service: ConversionService,
+        fake_claude_client: FakeClaudeClient,
+        tmp_path: Path,
+        content: str | None,
+    ) -> None:
+        # Arrange
+        session_key_file_path = tmp_path / "session-key.txt"
+        if content is not None:
+            session_key_file_path.write_text(content)
+
+        # Act
+        with pytest.raises(SessionKeyFileError):
+            service.login(session_key_file_path)
+
+        # Assert
+        assert fake_claude_client.calls == []
 
     def test_pull_writes_markdown_and_pdf_and_removes_stale_files(
         self,

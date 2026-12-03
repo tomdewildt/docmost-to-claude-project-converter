@@ -1,5 +1,6 @@
 import json
 import stat
+import time
 import zipfile
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from .conftest import BuildClaudeClient, FakeBrowserContext, FakeBrowserLauncher
 
 
 class TestBrowserClaudeClient:
-    def test_login_saves_the_signed_in_browser_profile_to_the_session_archive(
+    def test_login_with_sign_in_saves_the_signed_in_browser_profile_to_the_session_archive(
         self,
         claude_client: BrowserClaudeClient,
         fake_browser_launcher: FakeBrowserLauncher,
@@ -40,7 +41,7 @@ class TestBrowserClaudeClient:
         fake_browser_context.sign_in()
 
         # Act
-        claude_client.login()
+        claude_client.login_with_sign_in()
 
         # Assert
         [(profile_directory, should_run_headless)] = fake_browser_launcher.launches
@@ -52,7 +53,7 @@ class TestBrowserClaudeClient:
         assert stat.S_IMODE(session_path.stat().st_mode) == 0o600
         assert {path.name for path in session_path.parent.iterdir()} == {"session.profile"}
 
-    def test_login_failure_preserves_the_existing_session(
+    def test_login_with_sign_in_failure_preserves_the_existing_session(
         self,
         claude_client: BrowserClaudeClient,
         fake_browser_context: FakeBrowserContext,
@@ -65,12 +66,55 @@ class TestBrowserClaudeClient:
 
         # Act
         with pytest.raises(BrowserLoginError):
-            claude_client.login()
+            claude_client.login_with_sign_in()
 
         # Assert
         assert session_path.read_bytes() == previous_session
         assert {path.name for path in session_path.parent.iterdir()} == {"session.profile"}
         assert fake_browser_context.is_closed
+
+    def test_login_with_session_key_saves_a_verified_browser_profile_to_the_session_archive(
+        self,
+        claude_client: BrowserClaudeClient,
+        fake_browser_launcher: FakeBrowserLauncher,
+        fake_browser_context: FakeBrowserContext,
+        session_path: Path,
+    ) -> None:
+        # Arrange
+        fake_browser_context.verification_page.responses[_CLAUDE_API_ORGANIZATIONS_URL] = FakeBrowserResponse(
+            200, [{"uuid": "org"}]
+        )
+
+        # Act
+        claude_client.login_with_session_key("secret")
+
+        # Assert
+        assert [should_run_headless for _, should_run_headless in fake_browser_launcher.launches] == [True, True]
+        [cookie] = fake_browser_context.added_cookies
+        assert (cookie["name"], cookie["value"], cookie["domain"]) == ("sessionKey", "secret", ".claude.ai")
+        assert cookie["expires"] > time.time() + 364 * 24 * 60 * 60
+        with zipfile.ZipFile(session_path) as archive:
+            assert archive.namelist() == ["Default/Cookies"]
+        assert stat.S_IMODE(session_path.stat().st_mode) == 0o600
+        assert {path.name for path in session_path.parent.iterdir()} == {"session.profile"}
+
+    def test_login_with_session_key_failure_preserves_the_existing_session(
+        self,
+        claude_client: BrowserClaudeClient,
+        fake_browser_context: FakeBrowserContext,
+        session_path: Path,
+    ) -> None:
+        # Arrange
+        fake_browser_context.verification_page.responses[_CLAUDE_API_ORGANIZATIONS_URL] = FakeBrowserResponse(401, [])
+        previous_session = session_path.read_bytes()
+
+        # Act
+        with pytest.raises(BrowserLoginError):
+            claude_client.login_with_session_key("expired")
+
+        # Assert
+        assert session_path.read_bytes() == previous_session
+        assert {path.name for path in session_path.parent.iterdir()} == {"session.profile"}
 
     def test_get_docs_resolves_organization_once_and_caches_it(self, build_claude_client: BuildClaudeClient) -> None:
         # Arrange

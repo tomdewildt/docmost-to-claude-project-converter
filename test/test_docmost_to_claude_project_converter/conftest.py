@@ -77,8 +77,11 @@ class FakeClaudeClient(ClaudeClient):
         self.create_doc_error: Exception | None = None
         self._created_count = 0
 
-    def login(self) -> None:
-        self.calls.append(("login",))
+    def login_with_sign_in(self) -> None:
+        self.calls.append(("login_with_sign_in",))
+
+    def login_with_session_key(self, session_key: str) -> None:
+        self.calls.append(("login_with_session_key", session_key))
 
     def get_docs(self, project_id: str) -> list[ProjectDoc]:
         return self.docs.copy()
@@ -166,6 +169,7 @@ class FakeBrowserContext:
         self.verification_page = FakeBrowserPage()
         self.pages = [self.page]
         self.session_cookies: list[dict[str, str]] = []
+        self.added_cookies: list[dict[str, Any]] = []
         self.is_closed = False
 
     def sign_in(self) -> None:
@@ -174,6 +178,9 @@ class FakeBrowserContext:
 
     def cookies(self, urls: list[str]) -> list[dict[str, str]]:
         return self.session_cookies
+
+    def add_cookies(self, cookies: list[dict[str, Any]]) -> None:
+        self.added_cookies.extend(cookies)
 
     def new_page(self) -> FakeBrowserPage:
         return self.verification_page
