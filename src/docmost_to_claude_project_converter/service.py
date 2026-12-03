@@ -100,17 +100,6 @@ class ConversionService:
         self.push(project_id)
         self._remove_claude_knowledge_files_not_in_local_directory(project_id)
 
-    @staticmethod
-    def _unzip_markdown_export(markdown_export: bytes) -> dict[str, str]:
-        markdown_files: dict[str, str] = {}
-
-        with zipfile.ZipFile(io.BytesIO(markdown_export)) as archive:
-            for file_name in archive.namelist():
-                if file_name.endswith(".md"):
-                    markdown_files[file_name.removesuffix(".md")] = archive.read(file_name).decode()
-
-        return markdown_files
-
     def _get_pages(self, root_page_id: str) -> tuple[dict[str, str], dict[str, bytes]]:
         markdown_export = self._docmost_client.export_page(root_page_id, "markdown")
         exported_markdown_by_page_path = self._unzip_markdown_export(markdown_export)
@@ -135,19 +124,6 @@ class ConversionService:
         )
         return markdown_by_page_path, html_export_content_by_file_path
 
-    @staticmethod
-    def _unzip_page_ids(markdown_export: bytes) -> dict[str, str]:
-        with zipfile.ZipFile(io.BytesIO(markdown_export)) as archive:
-            if _DOCMOST_METADATA_FILE_NAME not in archive.namelist():
-                return {}
-            page_metadata_by_page_path = json.loads(archive.read(_DOCMOST_METADATA_FILE_NAME))["pages"]
-
-        # Unlike the zip entries, the metadata paths are url encoded: Customer%20Hubs/Users.md
-        return {
-            unquote(page_path).removesuffix(".md"): page_metadata["pageId"]
-            for page_path, page_metadata in page_metadata_by_page_path.items()
-        }
-
     def _get_base_csvs(
         self,
         markdown_by_page_path: dict[str, str],
@@ -170,6 +146,53 @@ class ConversionService:
             for page_id in dict.fromkeys(exported_base_page_ids + embedded_base_page_ids)
             if page_id
         }
+
+    @staticmethod
+    def _unzip_markdown_export(markdown_export: bytes) -> dict[str, str]:
+        markdown_files: dict[str, str] = {}
+
+        with zipfile.ZipFile(io.BytesIO(markdown_export)) as archive:
+            for file_name in archive.namelist():
+                if file_name.endswith(".md"):
+                    markdown_files[file_name.removesuffix(".md")] = archive.read(file_name).decode()
+
+        return markdown_files
+
+    @staticmethod
+    def _unzip_page_ids(markdown_export: bytes) -> dict[str, str]:
+        with zipfile.ZipFile(io.BytesIO(markdown_export)) as archive:
+            if _DOCMOST_METADATA_FILE_NAME not in archive.namelist():
+                return {}
+            page_metadata_by_page_path = json.loads(archive.read(_DOCMOST_METADATA_FILE_NAME))["pages"]
+
+        # Unlike the zip entries, the metadata paths are url encoded: Customer%20Hubs/Users.md
+        return {
+            unquote(page_path).removesuffix(".md"): page_metadata["pageId"]
+            for page_path, page_metadata in page_metadata_by_page_path.items()
+        }
+
+    @staticmethod
+    def _unzip_html_export(html_export: bytes) -> dict[str, bytes]:
+        html_export_content_by_file_path: dict[str, bytes] = {}
+
+        with zipfile.ZipFile(io.BytesIO(html_export)) as archive:
+            for entry in archive.infolist():
+                if entry.is_dir():
+                    continue
+
+                # Docmost attachment names may start with '/', but are always relative to the export root.
+                file_path = entry.filename.lstrip("/")
+                if ".." in PurePosixPath(file_path).parts or "\\" in file_path:
+                    raise UnsafeExportEntryError(entry.filename)
+
+                html_export_content_by_file_path[file_path] = archive.read(entry)
+
+        return html_export_content_by_file_path
+
+    @staticmethod
+    def _extract_base_page_id(base_embed_html: str) -> str:
+        base_page_id_match = _HTML_BASE_EMBED_PAGE_ID_PATTERN.search(base_embed_html)
+        return base_page_id_match.group(1) if base_page_id_match else ""
 
     def _add_bases_to_markdown(
         self,
@@ -208,6 +231,55 @@ class ConversionService:
 
         return markdown_with_bases_by_page_path
 
+    def _add_base_tables_to_html(
+        self,
+        html_export_content_by_file_path: dict[str, bytes],
+        base_csv_by_page_id: dict[str, str],
+    ) -> dict[str, bytes]:
+        base_table_by_page_id = {
+            page_id: self._convert_csv_to_html_table(base_csv) for page_id, base_csv in base_csv_by_page_id.items()
+        }
+
+        def convert_to_html_table(base_embed: re.Match[str]) -> str:
+            return base_table_by_page_id.get(self._extract_base_page_id(base_embed.group(0)), base_embed.group(0))
+
+        return {
+            file_path: (
+                _HTML_BASE_EMBED_PATTERN.sub(convert_to_html_table, content.decode()).encode()
+                if file_path.endswith(".html")
+                else content
+            )
+            for file_path, content in html_export_content_by_file_path.items()
+        }
+
+    @staticmethod
+    def _convert_csv_to_markdown_table(base_csv: str) -> str:
+        csv_rows = [
+            ["<br>".join(cell.replace("|", "\\|").splitlines()) for cell in csv_row]
+            for csv_row in csv.reader(io.StringIO(base_csv))
+        ]
+        if not csv_rows:
+            return ""
+
+        header_cells, *body_rows = csv_rows
+        return "\n".join(
+            f"| {' | '.join(cells)} |" for cells in [header_cells, ["---"] * len(header_cells), *body_rows]
+        )
+
+    @staticmethod
+    def _convert_csv_to_html_table(base_csv: str) -> str:
+        csv_rows = [
+            ["<br>".join(escape(line) for line in cell.splitlines()) for cell in csv_row]
+            for csv_row in csv.reader(io.StringIO(base_csv))
+        ]
+        if not csv_rows:
+            return ""
+
+        header_cells, *body_rows = csv_rows
+        header_html = "".join(f"<th>{cell}</th>" for cell in header_cells)
+        body_html = "".join("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>" for cells in body_rows)
+        return f"<table><thead><tr>{header_html}</tr></thead><tbody>{body_html}</tbody></table>"
+
     def _insert_base_embeds_in_markdown(
         self,
         markdown: str,
@@ -237,6 +309,12 @@ class ConversionService:
             ) + [embed_markdown, ""]
 
         return "\n".join(markdown_lines)
+
+    @staticmethod
+    def _normalize_heading_text(heading_text: str) -> str:
+        # Html and markdown headings differ in tags, entities, emphasis markers and whitespace around emoji.
+        plain_text = unescape(re.sub(r"<[^>]+>", "", heading_text))
+        return " ".join(re.sub(r"[*_`]", "", plain_text).split())
 
     def _find_markdown_section_end_line_index(
         self,
@@ -270,84 +348,6 @@ class ConversionService:
             len(markdown_lines),
         )
 
-    @staticmethod
-    def _normalize_heading_text(heading_text: str) -> str:
-        # Html and markdown headings differ in tags, entities, emphasis markers and whitespace around emoji.
-        plain_text = unescape(re.sub(r"<[^>]+>", "", heading_text))
-        return " ".join(re.sub(r"[*_`]", "", plain_text).split())
-
-    def _add_base_tables_to_html(
-        self,
-        html_export_content_by_file_path: dict[str, bytes],
-        base_csv_by_page_id: dict[str, str],
-    ) -> dict[str, bytes]:
-        base_table_by_page_id = {
-            page_id: self._convert_csv_to_html_table(base_csv) for page_id, base_csv in base_csv_by_page_id.items()
-        }
-
-        def convert_to_html_table(base_embed: re.Match[str]) -> str:
-            return base_table_by_page_id.get(self._extract_base_page_id(base_embed.group(0)), base_embed.group(0))
-
-        return {
-            file_path: (
-                _HTML_BASE_EMBED_PATTERN.sub(convert_to_html_table, content.decode()).encode()
-                if file_path.endswith(".html")
-                else content
-            )
-            for file_path, content in html_export_content_by_file_path.items()
-        }
-
-    @staticmethod
-    def _extract_base_page_id(base_embed_html: str) -> str:
-        base_page_id_match = _HTML_BASE_EMBED_PAGE_ID_PATTERN.search(base_embed_html)
-        return base_page_id_match.group(1) if base_page_id_match else ""
-
-    @staticmethod
-    def _convert_csv_to_markdown_table(base_csv: str) -> str:
-        csv_rows = [
-            ["<br>".join(cell.replace("|", "\\|").splitlines()) for cell in csv_row]
-            for csv_row in csv.reader(io.StringIO(base_csv))
-        ]
-        if not csv_rows:
-            return ""
-
-        header_cells, *body_rows = csv_rows
-        return "\n".join(
-            f"| {' | '.join(cells)} |" for cells in [header_cells, ["---"] * len(header_cells), *body_rows]
-        )
-
-    @staticmethod
-    def _convert_csv_to_html_table(base_csv: str) -> str:
-        csv_rows = [
-            ["<br>".join(escape(line) for line in cell.splitlines()) for cell in csv_row]
-            for csv_row in csv.reader(io.StringIO(base_csv))
-        ]
-        if not csv_rows:
-            return ""
-
-        header_cells, *body_rows = csv_rows
-        header_html = "".join(f"<th>{cell}</th>" for cell in header_cells)
-        body_html = "".join("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>" for cells in body_rows)
-        return f"<table><thead><tr>{header_html}</tr></thead><tbody>{body_html}</tbody></table>"
-
-    @staticmethod
-    def _unzip_html_export(html_export: bytes) -> dict[str, bytes]:
-        html_export_content_by_file_path: dict[str, bytes] = {}
-
-        with zipfile.ZipFile(io.BytesIO(html_export)) as archive:
-            for entry in archive.infolist():
-                if entry.is_dir():
-                    continue
-
-                # Docmost attachment names may start with '/', but are always relative to the export root.
-                file_path = entry.filename.lstrip("/")
-                if ".." in PurePosixPath(file_path).parts or "\\" in file_path:
-                    raise UnsafeExportEntryError(entry.filename)
-
-                html_export_content_by_file_path[file_path] = archive.read(entry)
-
-        return html_export_content_by_file_path
-
     def _build_knowledge_file_names(self, markdown_by_page_path: dict[str, str]) -> dict[str, str]:
         knowledge_file_names: dict[str, str] = {}
 
@@ -360,21 +360,6 @@ class ConversionService:
             )
 
         return knowledge_file_names
-
-    @staticmethod
-    def _has_markdown_text_images(markdown: str) -> bool:
-        return _MARKDOWN_IMAGE_PATTERN.search(markdown) is not None
-
-    @staticmethod
-    def _ensure_knowledge_file_names_are_unique(file_names: list[str]) -> None:
-        if len({file_name.casefold() for file_name in file_names}) != len(file_names):
-            raise KnowledgeFileNameCollisionError()
-
-    @staticmethod
-    def _ensure_knowledge_file_names_are_safe(file_names: list[str]) -> None:
-        for file_name in file_names:
-            if Path(file_name).name != file_name or file_name.startswith("."):
-                raise UnsafeKnowledgeFileNameError(file_name)
 
     def _build_markdown_files(
         self,
@@ -396,22 +381,6 @@ class ConversionService:
             )
 
         return markdown_files
-
-    @staticmethod
-    def _replace_markdown_page_links_with_knowledge_file_names(
-        markdown: str,
-        page_path: str,
-        file_name_by_page_path: dict[str, str],
-    ) -> str:
-        page_directory = posixpath.dirname(page_path)
-
-        def convert_to_knowledge_file_link(page_link: re.Match[str]) -> str:
-            link_text, link_target = page_link.groups()
-            target_page_path = posixpath.normpath(posixpath.join(page_directory, unquote(link_target)))
-            target_file_name = file_name_by_page_path.get(target_page_path.removesuffix(".md"))
-            return f"[{link_text}]({target_file_name})" if target_file_name else page_link.group(0)
-
-        return _MARKDOWN_PAGE_LINK_PATTERN.sub(convert_to_knowledge_file_link, markdown)
 
     def _build_pdf_files(
         self,
@@ -445,12 +414,36 @@ class ConversionService:
 
             return pdf_files
 
-    def _list_local_knowledge_files(self) -> list[Path]:
-        return sorted(
-            file
-            for file in self._output_directory.iterdir()
-            if file.is_file() and file.suffix in _KNOWLEDGE_FILE_SUFFIXES
-        )
+    @staticmethod
+    def _has_markdown_text_images(markdown: str) -> bool:
+        return _MARKDOWN_IMAGE_PATTERN.search(markdown) is not None
+
+    @staticmethod
+    def _ensure_knowledge_file_names_are_unique(file_names: list[str]) -> None:
+        if len({file_name.casefold() for file_name in file_names}) != len(file_names):
+            raise KnowledgeFileNameCollisionError()
+
+    @staticmethod
+    def _ensure_knowledge_file_names_are_safe(file_names: list[str]) -> None:
+        for file_name in file_names:
+            if Path(file_name).name != file_name or file_name.startswith("."):
+                raise UnsafeKnowledgeFileNameError(file_name)
+
+    @staticmethod
+    def _replace_markdown_page_links_with_knowledge_file_names(
+        markdown: str,
+        page_path: str,
+        file_name_by_page_path: dict[str, str],
+    ) -> str:
+        page_directory = posixpath.dirname(page_path)
+
+        def convert_to_knowledge_file_link(page_link: re.Match[str]) -> str:
+            link_text, link_target = page_link.groups()
+            target_page_path = posixpath.normpath(posixpath.join(page_directory, unquote(link_target)))
+            target_file_name = file_name_by_page_path.get(target_page_path.removesuffix(".md"))
+            return f"[{link_text}]({target_file_name})" if target_file_name else page_link.group(0)
+
+        return _MARKDOWN_PAGE_LINK_PATTERN.sub(convert_to_knowledge_file_link, markdown)
 
     def _write_local_knowledge_files(self, knowledge_files: dict[str, bytes]) -> None:
         self._output_directory.mkdir(parents=True, exist_ok=True)
@@ -466,6 +459,13 @@ class ConversionService:
         for file_name, content in knowledge_files.items():
             (self._output_directory / file_name).write_bytes(content)
             logger.info("Wrote '{file_name}'", file_name=file_name)
+
+    def _list_local_knowledge_files(self) -> list[Path]:
+        return sorted(
+            file
+            for file in self._output_directory.iterdir()
+            if file.is_file() and file.suffix in _KNOWLEDGE_FILE_SUFFIXES
+        )
 
     def _push_markdown_file(
         self,
