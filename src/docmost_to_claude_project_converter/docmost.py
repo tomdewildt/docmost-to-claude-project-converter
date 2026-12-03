@@ -27,7 +27,13 @@ class DocmostClient(ABC):
     def get_page_id(self, page_id_or_slug_id: str) -> str: ...
 
     @abstractmethod
+    def is_base(self, page_id: str) -> bool: ...
+
+    @abstractmethod
     def export_page(self, page_id: str, export_format: ExportFormat) -> bytes: ...
+
+    @abstractmethod
+    def export_base(self, page_id: str) -> str: ...
 
 
 class HttpxDocmostClient(DocmostClient):
@@ -51,6 +57,9 @@ class HttpxDocmostClient(DocmostClient):
     def get_page_id(self, page_id_or_slug_id: str) -> str:
         return self._post("/api/pages/info", {"pageId": page_id_or_slug_id}).json()["data"]["id"]
 
+    def is_base(self, page_id: str) -> bool:
+        return self._post("/api/pages/info", {"pageId": page_id}).json()["data"].get("isBase", False)
+
     def export_page(self, page_id: str, export_format: ExportFormat) -> bytes:
         logger.info("Exporting page '{page_id}' as '{export_format}'", page_id=page_id, export_format=export_format)
 
@@ -62,6 +71,12 @@ class HttpxDocmostClient(DocmostClient):
         }
 
         return self._post("/api/pages/export", export_request).content
+
+    def export_base(self, page_id: str) -> str:
+        logger.info("Exporting base '{page_id}' as 'csv'", page_id=page_id)
+
+        # The csv starts with a byte order mark for spreadsheet apps.
+        return self._post("/api/bases/export-csv", {"pageId": page_id}).content.decode("utf-8-sig")
 
     def _post(self, path: str, body: dict[str, object]) -> httpx.Response:
         self._ensure_client_is_authenticated()
