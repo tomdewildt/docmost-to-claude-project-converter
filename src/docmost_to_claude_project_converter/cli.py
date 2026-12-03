@@ -14,6 +14,12 @@ def _parse_args() -> argparse.Namespace:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     login_parser = subparsers.add_parser("login", help="Sign in to Claude and save the browser session")
+    login_parser.add_argument(
+        "--session-key-file-path",
+        type=Path,
+        default=None,
+        help="Sign in without a browser window, with the value of the 'sessionKey' cookie in this file",
+    )
 
     pull_parser = subparsers.add_parser("pull", help="Export a page and its subpages")
     pull_parser.add_argument("id", metavar="PAGE_ID_OR_URL", help="Docmost page id or URL")
@@ -54,7 +60,7 @@ def main() -> None:
     try:
         match args.command:
             case "login":
-                service.login()
+                service.login(args.session_key_file_path)
             case "pull":
                 service.pull(extract_docmost_page_id(args.id))
             case "push":

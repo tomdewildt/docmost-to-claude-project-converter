@@ -4,7 +4,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Generator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
+from urllib.parse import urlsplit
 
 import httpx
 from patchright.sync_api import BrowserContext, Page, sync_playwright
@@ -21,6 +22,7 @@ _BROWSER_CHANNEL = "chromium"
 
 _SIGN_IN_POLL_INTERVAL_MILLISECONDS = 250
 _SIGN_IN_TIMEOUT_MILLISECONDS = 300_000
+_SESSION_KEY_COOKIE_LIFETIME_SECONDS = 365 * 24 * 60 * 60
 
 _HTTPX_FORWARDED_REQUEST_HEADERS = ("content-type", "accept", "anthropic-client-platform")
 _HTTPX_DROPPED_RESPONSE_HEADERS = ("content-encoding", "content-length", "transfer-encoding")
@@ -152,7 +154,7 @@ class BrowserTransport(httpx.BaseTransport):
             raise
 
 
-def create_session(
+def create_session_from_sign_in(
     session_path: Path,
     browser_launcher: BrowserLauncher,
     *,
@@ -167,6 +169,46 @@ def create_session(
             save_profile(session_path, profile_directory)
     except PlaywrightError as error:
         raise BrowserLoginError("The window closed, timed out, or could not start.") from error
+
+
+def create_session_from_key(
+    session_path: Path,
+    browser_launcher: BrowserLauncher,
+    session_key: str,
+    *,
+    site_url: str,
+    verification_url: str,
+) -> None:
+    try:
+        with open_profile(session_path, create_if_missing=True) as profile_directory:
+            with browser_launcher.launch(profile_directory, should_run_headless=True) as context:
+                context.add_cookies(
+                    [
+                        {
+                            "name": "sessionKey",
+                            "value": session_key,
+                            "domain": f".{urlsplit(site_url).hostname}",
+                            "path": "/",
+                            "secure": True,
+                            "httpOnly": True,
+                            "sameSite": "Lax",
+                            "expires": time() + _SESSION_KEY_COOKIE_LIFETIME_SECONDS,
+                        }
+                    ]
+                )
+                site_page = context.pages[0] if context.pages else context.new_page()
+                site_page.goto(site_url, wait_until="domcontentloaded", timeout=_SIGN_IN_TIMEOUT_MILLISECONDS)
+                _verify_session(context, verification_url, remaining_milliseconds=_SIGN_IN_TIMEOUT_MILLISECONDS)
+
+            # Relaunch from the profile on disk, so a cookie that only lived in memory fails here.
+            with browser_launcher.launch(profile_directory, should_run_headless=True) as context:
+                site_page = context.pages[0] if context.pages else context.new_page()
+                site_page.goto(site_url, wait_until="domcontentloaded", timeout=_SIGN_IN_TIMEOUT_MILLISECONDS)
+                _verify_session(context, verification_url, remaining_milliseconds=_SIGN_IN_TIMEOUT_MILLISECONDS)
+
+            save_profile(session_path, profile_directory)
+    except PlaywrightError as error:
+        raise BrowserLoginError("The browser timed out or could not start.") from error
 
 
 def _wait_for_login(
