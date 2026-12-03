@@ -9,7 +9,8 @@ from docmost_to_claude_project_converter.browser import (
     BrowserLauncher,
     BrowserTransport,
     PatchrightBrowserLauncher,
-    create_session,
+    create_session_from_key,
+    create_session_from_sign_in,
 )
 from docmost_to_claude_project_converter.config import ConverterConfig
 from docmost_to_claude_project_converter.exceptions import (
@@ -53,7 +54,10 @@ def ensure_file_size_is_within_claude_limits(file_name: str, content: bytes) -> 
 
 class ClaudeClient(ABC):
     @abstractmethod
-    def login(self) -> None: ...
+    def login_with_sign_in(self) -> None: ...
+
+    @abstractmethod
+    def login_with_session_key(self, session_key: str) -> None: ...
 
     @abstractmethod
     def get_docs(self, project_id: str) -> list[ProjectDoc]: ...
@@ -98,10 +102,19 @@ class BrowserClaudeClient(ClaudeClient):
         self._client: httpx.Client | None = None
         self._organization_id_by_project_id: dict[str, str] = {}
 
-    def login(self) -> None:
-        create_session(
+    def login_with_sign_in(self) -> None:
+        create_session_from_sign_in(
             self._session_path,
             self._browser_launcher,
+            site_url=_CLAUDE_SITE_URL,
+            verification_url=_CLAUDE_API_ORGANIZATIONS_URL,
+        )
+
+    def login_with_session_key(self, session_key: str) -> None:
+        create_session_from_key(
+            self._session_path,
+            self._browser_launcher,
+            session_key,
             site_url=_CLAUDE_SITE_URL,
             verification_url=_CLAUDE_API_ORGANIZATIONS_URL,
         )
