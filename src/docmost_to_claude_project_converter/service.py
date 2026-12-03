@@ -67,14 +67,16 @@ class ConversionService:
 
     def pull(self, page_id: str) -> None:
         root_page_id = self._docmost_client.get_page_id(page_id)
-        markdown_by_page_path, html_export = self._export_pages(root_page_id)
+        markdown_by_page_path, html_export_content_by_file_path = self._get_pages(root_page_id)
 
         file_name_by_page_path = self._build_knowledge_file_names(markdown_by_page_path)
         self._ensure_knowledge_file_names_are_unique(list(file_name_by_page_path.values()))
         self._ensure_knowledge_file_names_are_safe(list(file_name_by_page_path.values()))
 
         markdown_files = self._build_markdown_files(markdown_by_page_path, file_name_by_page_path)
-        pdf_files = self._build_pdf_files(markdown_by_page_path, file_name_by_page_path, html_export)
+        pdf_files = self._build_pdf_files(
+            markdown_by_page_path, file_name_by_page_path, html_export_content_by_file_path
+        )
 
         self._write_local_knowledge_files(markdown_files | pdf_files)
 
@@ -109,25 +111,29 @@ class ConversionService:
 
         return markdown_files
 
-    def _export_pages(self, root_page_id: str) -> tuple[dict[str, str], dict[str, bytes]]:
+    def _get_pages(self, root_page_id: str) -> tuple[dict[str, str], dict[str, bytes]]:
         markdown_export = self._docmost_client.export_page(root_page_id, "markdown")
         exported_markdown_by_page_path = self._unzip_markdown_export(markdown_export)
         page_id_by_page_path = self._unzip_page_ids(markdown_export)
-        exported_html_by_file_path = self._unzip_html_export(self._docmost_client.export_page(root_page_id, "html"))
-        base_csv_by_page_id = self._export_base_csvs(
+        exported_html_export_content_by_file_path = self._unzip_html_export(
+            self._docmost_client.export_page(root_page_id, "html")
+        )
+        base_csv_by_page_id = self._get_base_csvs(
             exported_markdown_by_page_path,
             page_id_by_page_path,
-            exported_html_by_file_path,
+            exported_html_export_content_by_file_path,
         )
 
         markdown_by_page_path = self._add_bases_to_markdown(
             exported_markdown_by_page_path,
             page_id_by_page_path,
             base_csv_by_page_id,
-            exported_html_by_file_path,
+            exported_html_export_content_by_file_path,
         )
-        html_by_file_path = self._add_base_tables_to_html(exported_html_by_file_path, base_csv_by_page_id)
-        return markdown_by_page_path, html_by_file_path
+        html_export_content_by_file_path = self._add_base_tables_to_html(
+            exported_html_export_content_by_file_path, base_csv_by_page_id
+        )
+        return markdown_by_page_path, html_export_content_by_file_path
 
     @staticmethod
     def _unzip_page_ids(markdown_export: bytes) -> dict[str, str]:
@@ -142,11 +148,11 @@ class ConversionService:
             for page_path, page_metadata in page_metadata_by_page_path.items()
         }
 
-    def _export_base_csvs(
+    def _get_base_csvs(
         self,
         markdown_by_page_path: dict[str, str],
         page_id_by_page_path: dict[str, str],
-        html_by_file_path: dict[str, bytes],
+        html_export_content_by_file_path: dict[str, bytes],
     ) -> dict[str, str]:
         exported_base_page_ids = [
             page_id
@@ -155,7 +161,7 @@ class ConversionService:
         ]
         embedded_base_page_ids = [
             self._extract_base_page_id(base_embed.group(0))
-            for file_path, content in html_by_file_path.items()
+            for file_path, content in html_export_content_by_file_path.items()
             if file_path.endswith(".html")
             for base_embed in _HTML_BASE_EMBED_PATTERN.finditer(content.decode())
         ]
@@ -170,7 +176,7 @@ class ConversionService:
         markdown_by_page_path: dict[str, str],
         page_id_by_page_path: dict[str, str],
         base_csv_by_page_id: dict[str, str],
-        html_by_file_path: dict[str, bytes],
+        html_export_content_by_file_path: dict[str, bytes],
     ) -> dict[str, str]:
         base_table_by_page_id = {
             page_id: self._convert_csv_to_markdown_table(base_csv) for page_id, base_csv in base_csv_by_page_id.items()
@@ -193,7 +199,7 @@ class ConversionService:
                 f"({quote(posixpath.relpath(f'{base_page_path}.md', page_directory))})"
                 for page_id, base_page_path in exported_base_page_path_by_page_id.items()
             }
-            page_html = html_by_file_path.get(f"{page_path}.html", b"").decode()
+            page_html = html_export_content_by_file_path.get(f"{page_path}.html", b"").decode()
             markdown_with_bases_by_page_path[page_path] = self._insert_base_embeds_in_markdown(
                 markdown,
                 page_html,
@@ -272,7 +278,7 @@ class ConversionService:
 
     def _add_base_tables_to_html(
         self,
-        html_by_file_path: dict[str, bytes],
+        html_export_content_by_file_path: dict[str, bytes],
         base_csv_by_page_id: dict[str, str],
     ) -> dict[str, bytes]:
         base_table_by_page_id = {
@@ -288,7 +294,7 @@ class ConversionService:
                 if file_path.endswith(".html")
                 else content
             )
-            for file_path, content in html_by_file_path.items()
+            for file_path, content in html_export_content_by_file_path.items()
         }
 
     @staticmethod
@@ -326,7 +332,7 @@ class ConversionService:
 
     @staticmethod
     def _unzip_html_export(html_export: bytes) -> dict[str, bytes]:
-        html_files: dict[str, bytes] = {}
+        html_export_content_by_file_path: dict[str, bytes] = {}
 
         with zipfile.ZipFile(io.BytesIO(html_export)) as archive:
             for entry in archive.infolist():
@@ -338,9 +344,9 @@ class ConversionService:
                 if ".." in PurePosixPath(file_path).parts or "\\" in file_path:
                     raise UnsafeExportEntryError(entry.filename)
 
-                html_files[file_path] = archive.read(entry)
+                html_export_content_by_file_path[file_path] = archive.read(entry)
 
-        return html_files
+        return html_export_content_by_file_path
 
     def _build_knowledge_file_names(self, markdown_by_page_path: dict[str, str]) -> dict[str, str]:
         knowledge_file_names: dict[str, str] = {}
@@ -411,7 +417,7 @@ class ConversionService:
         self,
         markdown_by_page_path: dict[str, str],
         file_name_by_page_path: dict[str, str],
-        html_export: dict[str, bytes],
+        html_export_content_by_file_path: dict[str, bytes],
     ) -> dict[str, bytes]:
         page_paths = [
             page_path
@@ -425,7 +431,7 @@ class ConversionService:
             html_directory = Path(temporary_directory)
 
             # The browser that renders a page to pdf reads it from disk and needs its images next to it.
-            for file_path, content in html_export.items():
+            for file_path, content in html_export_content_by_file_path.items():
                 destination = html_directory / file_path
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(content)
