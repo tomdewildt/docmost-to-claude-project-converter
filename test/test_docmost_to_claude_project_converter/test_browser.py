@@ -4,7 +4,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from docmost_to_claude_project_converter.browser import BrowserTransport, _wait_for_login
+from docmost_to_claude_project_converter.browser import BrowserTransport, PatchrightBrowserLauncher, _wait_for_login
 from docmost_to_claude_project_converter.claude import _CLAUDE_API_ORGANIZATIONS_URL, _CLAUDE_SITE_URL
 from docmost_to_claude_project_converter.exceptions import (
     BrowserLoginError,
@@ -14,6 +14,33 @@ from docmost_to_claude_project_converter.exceptions import (
 )
 
 from .conftest import FakeBrowserContext, FakeBrowserLauncher, FakeBrowserResponse
+
+
+class TestPatchrightBrowserLauncher:
+    @pytest.mark.parametrize(
+        ("platform", "operating_system"),
+        [
+            ("darwin", "Macintosh; Intel Mac OS X 10_15_7"),
+            ("win32", "Windows NT 10.0; Win64; x64"),
+            ("linux", "X11; Linux x86_64"),
+        ],
+        ids=["macos", "windows", "linux"],
+    )
+    def test_build_user_agent_returns_a_regular_chrome_user_agent(self, platform: str, operating_system: str) -> None:
+        # Act
+        user_agent = PatchrightBrowserLauncher._build_user_agent("156.0.8078.4", platform)
+
+        # Assert
+        assert user_agent == (
+            f"Mozilla/5.0 ({operating_system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+        )
+
+    def test_build_user_agent_never_mentions_headless(self) -> None:
+        # Act
+        user_agent = PatchrightBrowserLauncher._build_user_agent("156.0.8078.4")
+
+        # Assert
+        assert "Headless" not in user_agent
 
 
 class TestWaitForLogin:

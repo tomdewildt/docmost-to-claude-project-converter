@@ -1,4 +1,5 @@
 import base64
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Generator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
@@ -15,6 +16,8 @@ from docmost_to_claude_project_converter.exceptions import (
     DisallowedRequestUrlError,
 )
 from docmost_to_claude_project_converter.profile import open_profile, save_profile
+
+_BROWSER_CHANNEL = "chromium"
 
 _SIGN_IN_POLL_INTERVAL_MILLISECONDS = 250
 _SIGN_IN_TIMEOUT_MILLISECONDS = 300_000
@@ -46,16 +49,40 @@ class PatchrightBrowserLauncher(BrowserLauncher):
     @contextmanager
     def launch(self, profile_directory: Path, *, should_run_headless: bool) -> Generator[BrowserContext]:
         with sync_playwright() as playwright:
+            # The full chromium build, because the headless shell still reports "HeadlessChrome" in its client hints.
+            version_browser = playwright.chromium.launch(channel=_BROWSER_CHANNEL, headless=True)
+            try:
+                browser_version = version_browser.version
+            finally:
+                version_browser.close()
+
             context = playwright.chromium.launch_persistent_context(
                 str(profile_directory.resolve()),
+                channel=_BROWSER_CHANNEL,
                 headless=should_run_headless,
                 no_viewport=True,
+                user_agent=self._build_user_agent(browser_version),
             )
 
             try:
                 yield context
             finally:
                 context.close()
+
+    @staticmethod
+    def _build_user_agent(browser_version: str, platform: str = sys.platform) -> str:
+        # Same format as a regular Chrome, so headless runs don't announce "HeadlessChrome" to Cloudflare.
+        major_version = browser_version.split(".", 1)[0]
+        if platform == "darwin":
+            operating_system = "Macintosh; Intel Mac OS X 10_15_7"
+        elif platform == "win32":
+            operating_system = "Windows NT 10.0; Win64; x64"
+        else:
+            operating_system = "X11; Linux x86_64"
+        return (
+            f"Mozilla/5.0 ({operating_system}) AppleWebKit/537.36 (KHTML, like Gecko) "
+            f"Chrome/{major_version}.0.0.0 Safari/537.36"
+        )
 
 
 class BrowserTransport(httpx.BaseTransport):
