@@ -32,6 +32,9 @@ from docmost_to_claude_project_converter.service import ConversionService
 
 FIXTURES_DIR = Path(__file__).resolve().parent.parent / "fixtures"
 
+# Zip archive without entries: the end of central directory record only.
+_EMPTY_ZIP = b"PK\x05\x06" + bytes(18)
+
 HttpHandler = Callable[[httpx.Request], httpx.Response]
 BuildZip = Callable[[dict[str, str | bytes]], bytes]
 BuildDocmostClient = Callable[..., HttpxDocmostClient]
@@ -49,13 +52,16 @@ class FakeDocmostClient(DocmostClient):
         self.calls.append(("get_page_id", page_id_or_slug_id))
         return page_id_or_slug_id
 
-    def export_page(self, page_id: str, export_format: ExportFormat) -> bytes:
-        self.calls.append(("export_page", page_id, export_format))
-        return self.exports[page_id, export_format]
-
     def is_base(self, page_id: str) -> bool:
         self.calls.append(("is_base", page_id))
         return page_id in self.base_csvs
+
+    def export_page(self, page_id: str, export_format: ExportFormat) -> bytes:
+        self.calls.append(("export_page", page_id, export_format))
+        # Every pull exports html, most tests have no images or base embeds that need it.
+        if export_format == "html" and (page_id, export_format) not in self.exports:
+            return _EMPTY_ZIP
+        return self.exports[page_id, export_format]
 
     def export_base(self, page_id: str) -> str:
         self.calls.append(("export_base", page_id))

@@ -7,7 +7,7 @@ import zipfile
 from html import escape, unescape
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from loguru import logger
 
@@ -67,36 +67,14 @@ class ConversionService:
 
     def pull(self, page_id: str) -> None:
         root_page_id = self._docmost_client.get_page_id(page_id)
-        markdown_export = self._docmost_client.export_page(root_page_id, "markdown")
-        markdown_by_page_path = self._unzip_markdown_export(markdown_export)
-        page_id_by_page_path = self._unzip_page_ids(markdown_export)
-        base_csv_by_page_id = self._export_base_csvs(markdown_by_page_path, page_id_by_page_path)
+        markdown_by_page_path, html_export = self._export_pages(root_page_id)
 
-        # Docmost only exports images and base embeds as html, the markdown export drops their position.
-        has_images = any(self._has_markdown_text_images(markdown) for markdown in markdown_by_page_path.values())
-        html_export = (
-            self._unzip_html_export(self._docmost_client.export_page(root_page_id, "html"))
-            if has_images or base_csv_by_page_id
-            else {}
-        )
-        markdown_with_base_tables_by_page_path = self._add_markdown_base_tables(
-            markdown_by_page_path,
-            page_id_by_page_path,
-            base_csv_by_page_id,
-            html_export,
-        )
-        html_export_with_base_tables = self._add_html_base_tables(html_export, base_csv_by_page_id)
-
-        file_name_by_page_path = self._build_knowledge_file_names(markdown_with_base_tables_by_page_path)
+        file_name_by_page_path = self._build_knowledge_file_names(markdown_by_page_path)
         self._ensure_knowledge_file_names_are_unique(list(file_name_by_page_path.values()))
         self._ensure_knowledge_file_names_are_safe(list(file_name_by_page_path.values()))
 
-        markdown_files = self._build_markdown_files(markdown_with_base_tables_by_page_path, file_name_by_page_path)
-        pdf_files = self._build_pdf_files(
-            markdown_with_base_tables_by_page_path,
-            file_name_by_page_path,
-            html_export_with_base_tables,
-        )
+        markdown_files = self._build_markdown_files(markdown_by_page_path, file_name_by_page_path)
+        pdf_files = self._build_pdf_files(markdown_by_page_path, file_name_by_page_path, html_export)
 
         self._write_local_knowledge_files(markdown_files | pdf_files)
 
@@ -131,6 +109,26 @@ class ConversionService:
 
         return markdown_files
 
+    def _export_pages(self, root_page_id: str) -> tuple[dict[str, str], dict[str, bytes]]:
+        markdown_export = self._docmost_client.export_page(root_page_id, "markdown")
+        exported_markdown_by_page_path = self._unzip_markdown_export(markdown_export)
+        page_id_by_page_path = self._unzip_page_ids(markdown_export)
+        exported_html_by_file_path = self._unzip_html_export(self._docmost_client.export_page(root_page_id, "html"))
+        base_csv_by_page_id = self._export_base_csvs(
+            exported_markdown_by_page_path,
+            page_id_by_page_path,
+            exported_html_by_file_path,
+        )
+
+        markdown_by_page_path = self._add_bases_to_markdown(
+            exported_markdown_by_page_path,
+            page_id_by_page_path,
+            base_csv_by_page_id,
+            exported_html_by_file_path,
+        )
+        html_by_file_path = self._add_base_tables_to_html(exported_html_by_file_path, base_csv_by_page_id)
+        return markdown_by_page_path, html_by_file_path
+
     @staticmethod
     def _unzip_page_ids(markdown_export: bytes) -> dict[str, str]:
         with zipfile.ZipFile(io.BytesIO(markdown_export)) as archive:
@@ -148,47 +146,67 @@ class ConversionService:
         self,
         markdown_by_page_path: dict[str, str],
         page_id_by_page_path: dict[str, str],
+        html_by_file_path: dict[str, bytes],
     ) -> dict[str, str]:
-        # Docmost exports a base as only its title, so only title-only pages can be bases.
-        base_page_ids = [
+        exported_base_page_ids = [
             page_id
             for page_path, page_id in page_id_by_page_path.items()
             if "\n" not in markdown_by_page_path.get(page_path, "\n").strip() and self._docmost_client.is_base(page_id)
         ]
-        return {page_id: self._docmost_client.export_base(page_id) for page_id in base_page_ids}
+        embedded_base_page_ids = [
+            self._extract_base_page_id(base_embed.group(0))
+            for file_path, content in html_by_file_path.items()
+            if file_path.endswith(".html")
+            for base_embed in _HTML_BASE_EMBED_PATTERN.finditer(content.decode())
+        ]
+        return {
+            page_id: self._docmost_client.export_base(page_id)
+            for page_id in dict.fromkeys(exported_base_page_ids + embedded_base_page_ids)
+            if page_id
+        }
 
-    def _add_markdown_base_tables(
+    def _add_bases_to_markdown(
         self,
         markdown_by_page_path: dict[str, str],
         page_id_by_page_path: dict[str, str],
         base_csv_by_page_id: dict[str, str],
-        html_export: dict[str, bytes],
+        html_by_file_path: dict[str, bytes],
     ) -> dict[str, str]:
         base_table_by_page_id = {
             page_id: self._convert_csv_to_markdown_table(base_csv) for page_id, base_csv in base_csv_by_page_id.items()
         }
-        markdown_with_base_tables_by_page_path: dict[str, str] = {}
+        exported_base_page_path_by_page_id = {
+            page_id: page_path for page_path, page_id in page_id_by_page_path.items() if page_id in base_csv_by_page_id
+        }
+        markdown_with_bases_by_page_path: dict[str, str] = {}
 
         for page_path, markdown in markdown_by_page_path.items():
             own_base_table = base_table_by_page_id.get(page_id_by_page_path.get(page_path, ""))
             if own_base_table is not None:
-                markdown_with_base_tables_by_page_path[page_path] = f"{markdown.strip()}\n\n{own_base_table}\n"
+                markdown_with_bases_by_page_path[page_path] = f"{markdown.strip()}\n\n{own_base_table}\n"
                 continue
 
-            page_html = html_export.get(f"{page_path}.html", b"").decode()
-            markdown_with_base_tables_by_page_path[page_path] = self._insert_embedded_base_tables(
+            # Exported bases become page links to their own knowledge file, other bases have none so stay a table.
+            page_directory = posixpath.dirname(page_path) or "."
+            base_link_by_page_id = {
+                page_id: f"[{PurePosixPath(base_page_path).name}]"
+                f"({quote(posixpath.relpath(f'{base_page_path}.md', page_directory))})"
+                for page_id, base_page_path in exported_base_page_path_by_page_id.items()
+            }
+            page_html = html_by_file_path.get(f"{page_path}.html", b"").decode()
+            markdown_with_bases_by_page_path[page_path] = self._insert_base_embeds_in_markdown(
                 markdown,
                 page_html,
-                base_table_by_page_id,
+                base_table_by_page_id | base_link_by_page_id,
             )
 
-        return markdown_with_base_tables_by_page_path
+        return markdown_with_bases_by_page_path
 
-    def _insert_embedded_base_tables(
+    def _insert_base_embeds_in_markdown(
         self,
         markdown: str,
         page_html: str,
-        base_table_by_page_id: dict[str, str],
+        embed_markdown_by_base_page_id: dict[str, str],
     ) -> str:
         markdown_lines = markdown.split("\n")
         current_heading: tuple[int, str] | None = None
@@ -200,9 +218,8 @@ class ConversionService:
                 current_heading = (int(html_element.group("level")), heading_text)
                 continue
 
-            base_page_id_match = _HTML_BASE_EMBED_PAGE_ID_PATTERN.search(html_element.group(0))
-            base_table = base_table_by_page_id.get(base_page_id_match.group(1)) if base_page_id_match else None
-            if base_table is None:
+            embed_markdown = embed_markdown_by_base_page_id.get(self._extract_base_page_id(html_element.group(0)))
+            if embed_markdown is None:
                 continue
 
             section_end_line_index = self._find_markdown_section_end_line_index(markdown_lines, current_heading)
@@ -211,7 +228,7 @@ class ConversionService:
             )
             markdown_lines[section_end_line_index:section_end_line_index] = (
                 [""] if should_insert_blank_line else []
-            ) + [base_table, ""]
+            ) + [embed_markdown, ""]
 
         return "\n".join(markdown_lines)
 
@@ -253,6 +270,32 @@ class ConversionService:
         plain_text = unescape(re.sub(r"<[^>]+>", "", heading_text))
         return " ".join(re.sub(r"[*_`]", "", plain_text).split())
 
+    def _add_base_tables_to_html(
+        self,
+        html_by_file_path: dict[str, bytes],
+        base_csv_by_page_id: dict[str, str],
+    ) -> dict[str, bytes]:
+        base_table_by_page_id = {
+            page_id: self._convert_csv_to_html_table(base_csv) for page_id, base_csv in base_csv_by_page_id.items()
+        }
+
+        def convert_to_html_table(base_embed: re.Match[str]) -> str:
+            return base_table_by_page_id.get(self._extract_base_page_id(base_embed.group(0)), base_embed.group(0))
+
+        return {
+            file_path: (
+                _HTML_BASE_EMBED_PATTERN.sub(convert_to_html_table, content.decode()).encode()
+                if file_path.endswith(".html")
+                else content
+            )
+            for file_path, content in html_by_file_path.items()
+        }
+
+    @staticmethod
+    def _extract_base_page_id(base_embed_html: str) -> str:
+        base_page_id_match = _HTML_BASE_EMBED_PAGE_ID_PATTERN.search(base_embed_html)
+        return base_page_id_match.group(1) if base_page_id_match else ""
+
     @staticmethod
     def _convert_csv_to_markdown_table(base_csv: str) -> str:
         csv_rows = [
@@ -266,28 +309,6 @@ class ConversionService:
         return "\n".join(
             f"| {' | '.join(cells)} |" for cells in [header_cells, ["---"] * len(header_cells), *body_rows]
         )
-
-    def _add_html_base_tables(
-        self,
-        html_export: dict[str, bytes],
-        base_csv_by_page_id: dict[str, str],
-    ) -> dict[str, bytes]:
-        return {
-            file_path: (
-                self._replace_html_base_embeds_with_tables(content.decode(), base_csv_by_page_id).encode()
-                if file_path.endswith(".html")
-                else content
-            )
-            for file_path, content in html_export.items()
-        }
-
-    def _replace_html_base_embeds_with_tables(self, page_html: str, base_csv_by_page_id: dict[str, str]) -> str:
-        def convert_to_html_table(base_embed: re.Match[str]) -> str:
-            base_page_id_match = _HTML_BASE_EMBED_PAGE_ID_PATTERN.search(base_embed.group(0))
-            base_csv = base_csv_by_page_id.get(base_page_id_match.group(1)) if base_page_id_match else None
-            return self._convert_csv_to_html_table(base_csv) if base_csv is not None else base_embed.group(0)
-
-        return _HTML_BASE_EMBED_PATTERN.sub(convert_to_html_table, page_html)
 
     @staticmethod
     def _convert_csv_to_html_table(base_csv: str) -> str:
