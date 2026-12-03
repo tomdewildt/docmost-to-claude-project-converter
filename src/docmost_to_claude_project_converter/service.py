@@ -31,6 +31,9 @@ _DOCMOST_METADATA_FILE_NAME = "docmost-metadata.json"
 _KNOWLEDGE_FILE_NAME_SEPARATOR = " - "
 _KNOWLEDGE_FILE_SUFFIXES = (".md", ".pdf")
 
+# Claude strips characters such as "&" and "," from uploaded file names, which breaks matching by name on later pushes.
+_KNOWLEDGE_FILE_NAME_DISALLOWED_PATTERN = re.compile(r"[^\w .-]")
+
 # Image in the markdown: ![diagram](files/<id>/diagram.png)
 _MARKDOWN_IMAGE_PATTERN = re.compile(r"!\[[^\]\n]*\]\([^)\n]+\)")
 
@@ -359,12 +362,13 @@ class ConversionService:
         knowledge_file_names: dict[str, str] = {}
 
         for page_path, markdown in markdown_by_page_path.items():
+            file_name = _KNOWLEDGE_FILE_NAME_SEPARATOR.join(PurePosixPath(page_path).parts)
+            file_name = " ".join(_KNOWLEDGE_FILE_NAME_DISALLOWED_PATTERN.sub("", file_name).split())
+
             # Claude cannot see images in markdown, so pages with images become pdf's
             suffix = ".pdf" if self._has_markdown_text_images(markdown) else ".md"
 
-            knowledge_file_names[page_path] = (
-                _KNOWLEDGE_FILE_NAME_SEPARATOR.join(PurePosixPath(page_path).parts) + suffix
-            )
+            knowledge_file_names[page_path] = file_name + suffix
 
         return knowledge_file_names
 

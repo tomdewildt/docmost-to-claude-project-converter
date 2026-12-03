@@ -469,6 +469,35 @@ class TestConversionService:
         # Assert
         assert [file.name for file in (tmp_path / "output").iterdir()] == [file_name]
 
+    @pytest.mark.parametrize(
+        ("markdown", "file_name"),
+        [
+            ("![](files/1/a.png)", "Hub - Feedback Elaine Kathelijne Tania.pdf"),
+            ("text", "Hub - Feedback Elaine Kathelijne Tania.md"),
+        ],
+        ids=["pdf", "markdown"],
+    )
+    def test_pull_removes_characters_claude_strips_from_knowledge_file_names(
+        self,
+        service: ConversionService,
+        fake_docmost_client: FakeDocmostClient,
+        build_zip: BuildZip,
+        tmp_path: Path,
+        markdown: str,
+        file_name: str,
+    ) -> None:
+        # Arrange
+        fake_docmost_client.exports = {
+            ("root", "markdown"): build_zip({"Hub/Feedback Elaine, Kathelijne & Tania.md": markdown}),
+            ("root", "html"): build_zip({"Hub/Feedback Elaine, Kathelijne & Tania.html": "<img>"}),
+        }
+
+        # Act
+        service.pull("root")
+
+        # Assert
+        assert [file.name for file in (tmp_path / "output").iterdir()] == [file_name]
+
     def test_pull_flattens_the_page_tree_into_knowledge_file_names(
         self,
         service: ConversionService,
