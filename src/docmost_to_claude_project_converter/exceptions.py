@@ -53,6 +53,15 @@ class SessionInUseError(Exception):
         self.lock_path = lock_path
 
 
+class SessionKeyFileError(Exception):
+    def __init__(self, session_key_file_path: Path) -> None:
+        super().__init__(
+            f"No Claude session key in '{session_key_file_path}'. "
+            "Copy the value of the 'sessionKey' cookie on claude.ai into that file."
+        )
+        self.session_key_file_path = session_key_file_path
+
+
 class SessionNotFoundError(Exception):
     def __init__(self, session_path: Path) -> None:
         super().__init__(

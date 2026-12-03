@@ -20,6 +20,7 @@ from docmost_to_claude_project_converter.claude import (
 from docmost_to_claude_project_converter.docmost import DocmostClient
 from docmost_to_claude_project_converter.exceptions import (
     KnowledgeFileNameCollisionError,
+    SessionKeyFileError,
     UnsafeExportEntryError,
     UnsafeKnowledgeFileNameError,
     UnsafeOutputFileError,
@@ -62,8 +63,12 @@ class ConversionService:
         self._pdf_renderer = pdf_renderer
         self._output_directory = output_directory
 
-    def login(self) -> None:
-        self._claude_client.login()
+    def login(self, session_key_file_path: Path | None = None) -> None:
+        if session_key_file_path is None:
+            self._claude_client.login_with_sign_in()
+            return
+
+        self._claude_client.login_with_session_key(_read_session_key(session_key_file_path))
 
     def pull(self, page_id: str) -> None:
         root_page_id = self._docmost_client.get_page_id(page_id)
@@ -511,3 +516,15 @@ class ConversionService:
         for file in self._claude_client.get_files(project_id):
             if file.file_name not in local_file_names:
                 self._claude_client.delete_file(project_id, file.id)
+
+
+def _read_session_key(session_key_file_path: Path) -> str:
+    try:
+        session_key = session_key_file_path.read_text(encoding="utf-8").strip().removeprefix("sessionKey=")
+    except (FileNotFoundError, IsADirectoryError, UnicodeDecodeError) as error:
+        raise SessionKeyFileError(session_key_file_path) from error
+
+    if not session_key:
+        raise SessionKeyFileError(session_key_file_path)
+
+    return session_key
