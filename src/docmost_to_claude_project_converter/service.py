@@ -75,7 +75,9 @@ class ConversionService:
 
         markdown_files = self._build_markdown_files(markdown_by_page_path, file_name_by_page_path)
         pdf_files = self._build_pdf_files(
-            markdown_by_page_path, file_name_by_page_path, html_export_content_by_file_path
+            markdown_by_page_path,
+            file_name_by_page_path,
+            html_export_content_by_file_path,
         )
 
         self._write_local_knowledge_files(markdown_files | pdf_files)
